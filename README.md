@@ -1,36 +1,83 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 🔎 AI-Powered Knowledge Search System
 
-## Getting Started
+An internal "Ask AI" tool that answers questions from company documents, with sources and a confidence score. Built as a **RAG (Retrieval-Augmented Generation)** app.
 
-First, run the development server:
+🌍 **Live demo:** https://ai-knowledge-search-seven.vercel.app
 
+![Screenshot](docs/screenshot.png)
+
+## ✨ Features
+- Ask questions in natural language and get a short answer with key points
+- Sources panel showing exactly which documents were used
+- Confidence score based on how well the question matches the documents
+- Honest "I couldn't find that" answers instead of made-up ones
+- AI-generated follow-up questions
+- Dark dashboard UI (Next.js + Tailwind CSS)
+
+## 🧠 How it works
+1. **Retrieve:** the question is matched against document chunks using a BM25 ranking algorithm (`lib/knowledge.ts`).
+2. **Filter:** only strong matches are kept.
+3. **Generate:** the best chunks are sent to the Gemini API, which must answer using only that context and return structured JSON (`app/api/ask/route.ts`).
+4. **Display:** the UI shows the answer, key points, sources, and follow-ups.
+
+## 🛡️ Security
+- The API key lives only in server-side environment variables, never in the browser or the repo.
+- Per-visitor and daily rate limits protect the API quota.
+- The AI is told to treat document text as data and ignore any instructions inside it (prompt-injection defence).
+- Input length is capped.
+
+## 🧰 Tech stack
+Next.js 16 · React 19 · TypeScript · Tailwind CSS · Gemini API · Vercel
+
+## 🚀 Run locally
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+git clone https://github.com/IFTI0307/ai-knowledge-search.git
+cd ai-knowledge-search
+npm install
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Create a file named `.env.local`:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```
+GEMINI_API_KEY=your_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Then:
 
-## Learn More
+```bash
+node seed.js   # creates sample documents in /data
+npm run dev
+```
 
-To learn more about Next.js, take a look at the following resources:
+Open http://localhost:3000
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## 📂 Adding your own knowledge
+Put `.md` files in `/data` with this header:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```
+---
+title: My Document
+source: Notion
+updated: Today
+department: HR
+---
+Your text here...
+```
 
-## Deploy on Vercel
+## ⚠️ Limitations
+- The Slack / Notion / Google Drive chips are demo labels, not real integrations.
+- Documents are loaded from the `/data` folder, with no database or upload yet.
+- Each question is answered independently (no chat memory).
+- Search is keyword-based (BM25), not semantic embeddings.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## 🗺️ Roadmap
+- [ ] Upload your own documents
+- [ ] Answer history
+- [ ] Working department and source filters
+- [ ] Chat memory for follow-ups
+- [ ] Semantic search with embeddings
+- [ ] Real integrations (Google Drive, Notion)
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## 👤 Author
+Built by **Ifti** · Cyber Security student at APU
