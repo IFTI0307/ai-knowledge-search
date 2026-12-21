@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Sparkles,
   BookOpen,
@@ -28,6 +28,8 @@ import {
   Gem,
   Filter,
   Calendar,
+  FileText,
+  X,
 } from "lucide-react";
 
 /* ---------- static data ---------- */
@@ -57,6 +59,10 @@ const DEFAULT_FOLLOW_UPS = [
   "How is performance measured remotely?",
 ];
 
+const MAX_FILES = 5;
+const MAX_BYTES = 50_000;
+const STORAGE_KEY = "kb_uploads_v1";
+
 function srcStyle(name: string) {
   switch (name) {
     case "Slack":
@@ -69,6 +75,8 @@ function srcStyle(name: string) {
       return { cls: "bg-slate-500 text-white", icon: "W" };
     case "Docs":
       return { cls: "bg-blue-500 text-white", icon: "D" };
+    case "Upload":
+      return { cls: "bg-amber-400 text-black", icon: "↑" };
     default:
       return { cls: "bg-indigo-500 text-white", icon: "•" };
   }
@@ -77,6 +85,7 @@ function srcStyle(name: string) {
 /* ---------- types ---------- */
 
 type Source = { title: string; source: string; updated: string; snippet: string };
+type Upload = { name: string; text: string };
 
 type Answer = {
   question: string;
@@ -108,6 +117,81 @@ export default function Home() {
   const [copied, setCopied] = useState(false);
   const [vote, setVote] = useState<"up" | "down" | null>(null);
 
+  const [uploads, setUploads] = useState<Upload[]>([]);
+  const [uploadMsg, setUploadMsg] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  // load saved uploads from the browser
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setUploads(
+            parsed
+              .filter((u) => u && typeof u.name === "string" && typeof u.text === "string")
+              .slice(0, MAX_FILES)
+          );
+        }
+      }
+    } catch {
+      // ignore
+    }
+    setLoaded(true);
+  }, []);
+
+  // save uploads to the browser
+  useEffect(() => {
+    if (!loaded) return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(uploads));
+    } catch {
+      // ignore
+    }
+  }, [uploads, loaded]);
+
+  async function handleFiles(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    const next = [...uploads];
+    const problems: string[] = [];
+
+    for (const f of files) {
+      if (!/\.(txt|md|markdown)$/i.test(f.name)) {
+        problems.push(`${f.name}: only .txt or .md files`);
+        continue;
+      }
+      if (f.size > MAX_BYTES) {
+        problems.push(`${f.name}: too big (max 50 KB)`);
+        continue;
+      }
+      const text = (await f.text()).slice(0, MAX_BYTES);
+      if (!text.trim()) {
+        problems.push(`${f.name}: file is empty`);
+        continue;
+      }
+      const existing = next.findIndex((u) => u.name === f.name);
+      if (existing >= 0) {
+        next[existing] = { name: f.name, text };
+      } else {
+        if (next.length >= MAX_FILES) {
+          problems.push(`Max ${MAX_FILES} files`);
+          break;
+        }
+        next.push({ name: f.name, text });
+      }
+    }
+    setUploads(next);
+    setUploadMsg(problems.join(" • "));
+  }
+
+  function removeUpload(name: string) {
+    setUploads((prev) => prev.filter((u) => u.name !== name));
+    setUploadMsg("");
+  }
+
   async function ask(q: string) {
     const question = q.trim();
     if (!question || loading) return;
@@ -124,7 +208,7 @@ export default function Home() {
       const res = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, uploads }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Something went wrong.");
@@ -279,14 +363,52 @@ export default function Home() {
               maxLength={300}
               className="w-full resize-none bg-transparent text-sm text-slate-200 placeholder-slate-500 outline-none"
             />
+
+            {/* uploaded files */}
+            {uploads.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {uploads.map((u) => (
+                  <span
+                    key={u.name}
+                    className="flex items-center gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-xs text-amber-200"
+                  >
+                    <FileText size={12} />
+                    {u.name}
+                    <span className="text-amber-200/60">
+                      {Math.max(1, Math.round(u.text.length / 1000))} KB
+                    </span>
+                    <button
+                      onClick={() => removeUpload(u.name)}
+                      aria-label={`Remove ${u.name}`}
+                      className="text-amber-200/70 hover:text-white"
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {uploadMsg && <div className="mt-2 text-xs text-rose-300">⚠️ {uploadMsg}</div>}
+
             <div className="mt-2 flex items-center justify-between">
               <div className="flex gap-2">
                 <button className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300">
                   <Sparkles size={13} /> Focus <ChevronDown size={12} />
                 </button>
-                <button className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300">
-                  <Paperclip size={13} /> Attach
+                <button
+                  onClick={() => fileRef.current?.click()}
+                  className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-300 hover:border-amber-400/50 hover:text-amber-200"
+                >
+                  <Paperclip size={13} /> Attach{uploads.length ? ` (${uploads.length})` : ""}
                 </button>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".txt,.md,.markdown,text/plain,text/markdown"
+                  multiple
+                  className="hidden"
+                  onChange={handleFiles}
+                />
               </div>
               <button
                 onClick={() => ask(input)}
@@ -297,6 +419,10 @@ export default function Home() {
                 {loading ? "Thinking..." : "Ask AI"}
                 <span className="rounded bg-white/15 px-1.5 text-[10px]">Ctrl ⏎</span>
               </button>
+            </div>
+            <div className="mt-2 text-[11px] text-slate-500">
+              📎 Attach up to {MAX_FILES} .txt / .md files (50 KB each). They stay in your browser and
+              are sent only with your questions. Don&apos;t upload sensitive data.
             </div>
           </div>
 

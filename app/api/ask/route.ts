@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
-import { search } from "@/lib/knowledge";
+import { search, chunksFromUpload } from "@/lib/knowledge";
 import { allow } from "@/lib/ratelimit";
+
+const MAX_FILES = 5;
+const MAX_CHARS = 50_000;
 
 const SYSTEM = `You are an internal company knowledge assistant.
 Answer ONLY using the numbered context passages provided.
@@ -28,9 +31,22 @@ export async function POST(req: Request) {
   }
 
   let question = "";
+  let uploads: { name: string; text: string }[] = [];
   try {
     const body = await req.json();
     question = String(body.question ?? "").trim().slice(0, 300);
+    const rawUploads = Array.isArray(body.uploads) ? body.uploads.slice(0, MAX_FILES) : [];
+    uploads = rawUploads
+      .filter(
+        (u: unknown): u is { name: string; text: string } =>
+          !!u &&
+          typeof (u as { name?: unknown }).name === "string" &&
+          typeof (u as { text?: unknown }).text === "string"
+      )
+      .map((u: { name: string; text: string }) => ({
+        name: u.name.slice(0, 100),
+        text: u.text.slice(0, MAX_CHARS),
+      }));
   } catch {
     return NextResponse.json({ error: "Bad request." }, { status: 400 });
   }
@@ -44,8 +60,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Server is missing GEMINI_API_KEY." }, { status: 500 });
   }
 
-  // 1) find the right pages, keep only strong matches
-  const raw = search(question, 5);
+  // 1) find the right pages (built-in docs + the visitor's uploads)
+  const extra = uploads.flatMap((u, i) => chunksFromUpload(u.name, u.text, i));
+  const raw = search(question, 5, extra);
   const top = raw[0]?.score ?? 0;
   const hits = raw.filter((h) => h.score >= top * 0.4);
 
@@ -103,7 +120,6 @@ export async function POST(req: Request) {
 
     const related: string[] = Array.isArray(out.related) ? out.related.map(String) : [];
 
-    // unique docs from the retrieved chunks
     const allSources = Array.from(
       new Map(
         hits.map((h) => [
@@ -118,9 +134,12 @@ export async function POST(req: Request) {
       ).values()
     );
 
-    // only the docs the AI says it used (fallback: the best match)
     let used = allSources.filter((s) =>
-      related.some((r) => r.toLowerCase().includes(s.title.toLowerCase()) || s.title.toLowerCase().includes(r.toLowerCase()))
+      related.some(
+        (r) =>
+          r.toLowerCase().includes(s.title.toLowerCase()) ||
+          s.title.toLowerCase().includes(r.toLowerCase())
+      )
     );
     if (!used.length) used = allSources.slice(0, 1);
 

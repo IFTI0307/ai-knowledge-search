@@ -35,7 +35,7 @@ function tokenize(s: string) {
     .map(stem);
 }
 
-function parseDoc(raw: string) {
+export function parseDoc(raw: string) {
   const text = raw.replace(/\r\n/g, "\n");
   const m = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
   const meta: Record<string, string> = {};
@@ -50,6 +50,54 @@ function parseDoc(raw: string) {
   return { meta, body };
 }
 
+type DocInfo = {
+  id: string;
+  title: string;
+  source: string;
+  updated: string;
+  department: string;
+};
+
+/** split a document body into chunks of ~600 characters */
+export function chunkText(info: DocInfo, body: string): Chunk[] {
+  const chunks: Chunk[] = [];
+  let current = "";
+  let n = 0;
+  const push = () => {
+    if (!current.trim()) return;
+    chunks.push({
+      id: info.id + "#" + n++,
+      title: info.title,
+      source: info.source,
+      updated: info.updated,
+      department: info.department,
+      text: current.trim(),
+    });
+    current = "";
+  };
+  for (const para of body.split(/\n\s*\n/)) {
+    if ((current + para).length > 600) push();
+    current += para + "\n\n";
+  }
+  push();
+  return chunks;
+}
+
+/** turn a file uploaded by a visitor into chunks */
+export function chunksFromUpload(name: string, raw: string, index: number): Chunk[] {
+  const { meta, body } = parseDoc(raw);
+  return chunkText(
+    {
+      id: "upload-" + index,
+      title: meta.title || name,
+      source: "Upload",
+      updated: "Uploaded by you",
+      department: meta.department || "Uploaded",
+    },
+    body
+  );
+}
+
 function loadChunks(): Chunk[] {
   const dir = path.join(process.cwd(), "data");
   if (!fs.existsSync(dir)) return [];
@@ -59,27 +107,18 @@ function loadChunks(): Chunk[] {
     if (!file.endsWith(".md")) continue;
     const raw = fs.readFileSync(path.join(dir, file), "utf8");
     const { meta, body } = parseDoc(raw);
-
-    // group paragraphs into chunks of ~600 characters
-    let current = "";
-    let n = 0;
-    const push = () => {
-      if (!current.trim()) return;
-      chunks.push({
-        id: file + "#" + n++,
-        title: meta.title || file,
-        source: meta.source || "Docs",
-        updated: meta.updated || "",
-        department: meta.department || "General",
-        text: current.trim(),
-      });
-      current = "";
-    };
-    for (const para of body.split(/\n\s*\n/)) {
-      if ((current + para).length > 600) push();
-      current += para + "\n\n";
-    }
-    push();
+    chunks.push(
+      ...chunkText(
+        {
+          id: file,
+          title: meta.title || file,
+          source: meta.source || "Docs",
+          updated: meta.updated || "",
+          department: meta.department || "General",
+        },
+        body
+      )
+    );
   }
   return chunks;
 }
@@ -91,9 +130,9 @@ function getChunks() {
   return cache;
 }
 
-/** BM25 ranking */
-export function search(query: string, k = 5): Result[] {
-  const chunks = getChunks();
+/** BM25 ranking over the built-in docs + any extra (uploaded) chunks */
+export function search(query: string, k = 5, extra: Chunk[] = []): Result[] {
+  const chunks = [...getChunks(), ...extra];
   const qTokens = Array.from(new Set(tokenize(query)));
   if (!chunks.length || !qTokens.length) return [];
 
