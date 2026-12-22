@@ -35,16 +35,22 @@ import {
 
 /* ---------- static data ---------- */
 
-type View = "ask" | "history";
+type View = "ask" | "history" | "library";
 
 const NAV: { label: string; icon: typeof Sparkles; view?: View }[] = [
   { label: "Ask AI", icon: Sparkles, view: "ask" },
-  { label: "Source Library", icon: BookOpen },
+  { label: "Source Library", icon: BookOpen, view: "library" },
   { label: "Department Knowledge", icon: Users },
   { label: "Answer History", icon: Clock, view: "history" },
   { label: "Access Control", icon: ShieldCheck },
   { label: "Admin Analytics", icon: Activity },
 ];
+
+const VIEW_TEXT: Record<View, { title: string; sub: string }> = {
+  ask: { title: "Ask AI", sub: "Get accurate answers from your company knowledge." },
+  library: { title: "Source Library", sub: "Every document the AI can search." },
+  history: { title: "Answer History", sub: "Your recent answers, saved in this browser." },
+};
 
 const CHIPS = ["Slack", "Notion", "Google Drive", "Wikis", "Docs"];
 
@@ -92,6 +98,16 @@ function srcStyle(name: string) {
 type Source = { title: string; source: string; updated: string; snippet: string };
 type Upload = { name: string; text: string };
 
+type Doc = {
+  title: string;
+  source: string;
+  department: string;
+  updated: string;
+  words: number;
+  preview: string;
+  fileName?: string; // only for uploads
+};
+
 type Answer = {
   question: string;
   time: string;
@@ -106,6 +122,8 @@ type Answer = {
 
 type HistoryItem = { id: number; answer: Answer };
 
+/* ---------- helpers ---------- */
+
 function confidenceLabel(c: number) {
   if (c >= 80) return { text: "High confidence", dot: "bg-emerald-400" };
   if (c >= 60) return { text: "Medium confidence", dot: "bg-amber-400" };
@@ -119,6 +137,28 @@ function formatWhen(ts: number) {
     ", " +
     d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
   );
+}
+
+function uploadToDoc(u: Upload): Doc {
+  const text = u.text.replace(/\r\n/g, "\n");
+  const m = text.match(/^---\n([\s\S]*?)\n---\n/);
+  const meta: Record<string, string> = {};
+  if (m) {
+    for (const line of m[1].split("\n")) {
+      const i = line.indexOf(":");
+      if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    }
+  }
+  const body = text.replace(/^---\n[\s\S]*?\n---\n/, "");
+  return {
+    title: meta.title || u.name,
+    source: "Upload",
+    department: meta.department || "Uploaded",
+    updated: "Uploaded by you",
+    words: body.split(/\s+/).filter(Boolean).length,
+    preview: body.replace(/\s+/g, " ").trim().slice(0, 140) + "...",
+    fileName: u.name,
+  };
 }
 
 /* ---------- page ---------- */
@@ -139,6 +179,11 @@ export default function Home() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [loaded, setLoaded] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const [docs, setDocs] = useState<Doc[]>([]);
+  const [docsLoaded, setDocsLoaded] = useState(false);
+  const [department, setDepartment] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
 
   // load saved uploads + history from the browser
   useEffect(() => {
@@ -182,6 +227,15 @@ export default function Home() {
     setLoaded(true);
   }, []);
 
+  // load the built-in document list
+  useEffect(() => {
+    fetch("/api/docs")
+      .then((r) => r.json())
+      .then((d) => setDocs(Array.isArray(d.docs) ? d.docs : []))
+      .catch(() => setDocs([]))
+      .finally(() => setDocsLoaded(true));
+  }, []);
+
   // save uploads
   useEffect(() => {
     if (!loaded) return;
@@ -201,6 +255,22 @@ export default function Home() {
       // ignore
     }
   }, [history, loaded]);
+
+  /* ---- filters ---- */
+  const allDocs: Doc[] = [...docs, ...uploads.map(uploadToDoc)];
+  const departments = Array.from(new Set(allDocs.map((d) => d.department))).sort();
+  const sourcesList = Array.from(new Set(allDocs.map((d) => d.source))).sort();
+  const effDept = departments.includes(department) ? department : "";
+  const effSource = sourcesList.includes(sourceFilter) ? sourceFilter : "";
+  const filtersActive = !!(effDept || effSource);
+  const visibleDocs = allDocs.filter(
+    (d) => (!effDept || d.department === effDept) && (!effSource || d.source === effSource)
+  );
+
+  function clearFilters() {
+    setDepartment("");
+    setSourceFilter("");
+  }
 
   async function handleFiles(e: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
@@ -259,7 +329,11 @@ export default function Home() {
       const res = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, uploads }),
+        body: JSON.stringify({
+          question,
+          uploads,
+          filters: { department: effDept, source: effSource },
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Something went wrong.");
@@ -317,6 +391,86 @@ export default function Home() {
   const hiddenCount = answer ? Math.max(0, answer.sources.length - 3) : 0;
   const followUps = answer?.followUps ?? DEFAULT_FOLLOW_UPS;
 
+  /* ---- shared filter bar (used in Ask + Library) ---- */
+  const filterBar = (
+    <div className="flex flex-wrap items-end gap-3">
+      <div>
+        <div className="mb-1 text-[11px] text-slate-500">Department</div>
+        <div className="relative">
+          <Users
+            size={13}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+          />
+          <select
+            value={effDept}
+            onChange={(e) => setDepartment(e.target.value)}
+            style={{ colorScheme: "dark" }}
+            className="w-48 appearance-none rounded-lg border border-white/10 bg-[#11141d] py-2 pl-9 pr-8 text-xs text-slate-200 outline-none hover:border-indigo-500/50 focus:border-indigo-500"
+          >
+            <option value="">All departments</option>
+            {departments.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+          <ChevronDown
+            size={13}
+            className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+          />
+        </div>
+      </div>
+
+      <div title="Coming soon" className="opacity-50">
+        <div className="mb-1 text-[11px] text-slate-500">Date range (soon)</div>
+        <button
+          disabled
+          className="flex w-48 cursor-not-allowed items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-slate-200"
+        >
+          <span className="flex items-center gap-2">
+            <Calendar size={13} className="text-slate-400" /> Last 30 days
+          </span>
+          <ChevronDown size={13} className="text-slate-400" />
+        </button>
+      </div>
+
+      <div>
+        <div className="mb-1 text-[11px] text-slate-500">Sources</div>
+        <div className="relative">
+          <Filter
+            size={13}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+          />
+          <select
+            value={effSource}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            style={{ colorScheme: "dark" }}
+            className="w-48 appearance-none rounded-lg border border-white/10 bg-[#11141d] py-2 pl-9 pr-8 text-xs text-slate-200 outline-none hover:border-indigo-500/50 focus:border-indigo-500"
+          >
+            <option value="">All sources</option>
+            {sourcesList.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          <ChevronDown
+            size={13}
+            className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400"
+          />
+        </div>
+      </div>
+
+      <button
+        onClick={clearFilters}
+        disabled={!filtersActive}
+        className="ml-auto flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200 disabled:opacity-40"
+      >
+        <RefreshCw size={12} /> Clear filters
+      </button>
+    </div>
+  );
+
   return (
     <div className="min-h-screen bg-[#05060a] p-3 md:p-5">
       <div className="mx-auto flex h-[calc(100vh-1.5rem)] max-w-[1400px] overflow-hidden rounded-3xl border border-white/10 bg-[#0b0d14] md:h-[calc(100vh-2.5rem)]">
@@ -363,6 +517,11 @@ export default function Home() {
                       {history.length}
                     </span>
                   )}
+                  {target === "library" && allDocs.length > 0 && (
+                    <span className="ml-auto rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-slate-300">
+                      {allDocs.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -401,23 +560,10 @@ export default function Home() {
           {/* header */}
           <div className="mb-5 flex items-start justify-between">
             <div>
-              <h1 className="text-xl font-semibold">
-                {view === "history" ? "Answer History" : "Ask AI"}
-              </h1>
-              <p className="text-sm text-slate-400">
-                {view === "history"
-                  ? "Your recent answers, saved in this browser."
-                  : "Get accurate answers from your company knowledge."}
-              </p>
+              <h1 className="text-xl font-semibold">{VIEW_TEXT[view].title}</h1>
+              <p className="text-sm text-slate-400">{VIEW_TEXT[view].sub}</p>
             </div>
             <div className="flex items-center gap-3">
-              <button
-                onClick={() => setView(view === "history" ? "ask" : "history")}
-                className="flex items-center gap-2 rounded-full border border-white/10 px-3 py-2 text-xs text-slate-300 hover:border-indigo-500/50 lg:hidden"
-              >
-                <Clock size={14} />
-                {view === "history" ? "Back" : `History${history.length ? ` (${history.length})` : ""}`}
-              </button>
               <button className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 text-slate-300">
                 <CircleHelp size={16} />
               </button>
@@ -438,6 +584,21 @@ export default function Home() {
                 <ChevronDown size={14} className="text-slate-400" />
               </div>
             </div>
+          </div>
+
+          {/* mobile tabs (sidebar is hidden on small screens) */}
+          <div className="mb-5 flex w-fit rounded-full border border-white/10 p-0.5 text-xs lg:hidden">
+            {(["ask", "library", "history"] as View[]).map((v) => (
+              <button
+                key={v}
+                onClick={() => setView(v)}
+                className={`rounded-full px-4 py-1.5 capitalize ${
+                  view === v ? "bg-indigo-500/30 text-white" : "text-slate-400"
+                }`}
+              >
+                {v}
+              </button>
+            ))}
           </div>
 
           {view === "history" ? (
@@ -510,6 +671,76 @@ export default function Home() {
                           className="rounded-lg border border-white/10 p-2 text-slate-400 hover:border-rose-400/50 hover:text-rose-300"
                         >
                           <Trash2 size={14} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : view === "library" ? (
+            /* ---------- LIBRARY VIEW ---------- */
+            <div>
+              <div className="mb-4">{filterBar}</div>
+              <div className="mb-3 text-sm text-slate-400">
+                {visibleDocs.length} document{visibleDocs.length === 1 ? "" : "s"}
+                {filtersActive ? " (filtered)" : ""}
+              </div>
+
+              {!docsLoaded ? (
+                <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-xs text-slate-500">
+                  Loading documents...
+                </div>
+              ) : visibleDocs.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-white/10 p-8 text-center text-xs text-slate-500">
+                  No documents match these filters.
+                </div>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  {visibleDocs.map((d) => {
+                    const st = srcStyle(d.source);
+                    return (
+                      <div
+                        key={d.source + d.title}
+                        className="flex flex-col rounded-2xl border border-white/10 bg-[#0d1019] p-4"
+                      >
+                        <div className="flex items-start gap-3">
+                          <span
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-sm font-bold ${st.cls}`}
+                          >
+                            {st.icon}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-sm font-medium">{d.title}</div>
+                            <div className="text-[11px] text-slate-500">
+                              {d.source} {d.updated ? `• ${d.updated}` : ""}
+                            </div>
+                          </div>
+                          {d.fileName && (
+                            <button
+                              onClick={() => removeUpload(d.fileName as string)}
+                              aria-label={`Remove ${d.title}`}
+                              className="rounded-lg border border-white/10 p-1.5 text-slate-400 hover:border-rose-400/50 hover:text-rose-300"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
+                        </div>
+                        <div className="mt-3 line-clamp-3 text-xs leading-relaxed text-slate-400">
+                          {d.preview}
+                        </div>
+                        <div className="mt-3 flex items-center gap-2 text-[11px] text-slate-500">
+                          <span className="rounded-full border border-white/10 px-2 py-0.5 text-slate-300">
+                            {d.department}
+                          </span>
+                          <span>{d.words} words</span>
+                        </div>
+                        <button
+                          onClick={() => ask(`Summarize ${d.title}`)}
+                          disabled={loading}
+                          className="mt-3 rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-200 transition hover:border-indigo-500/50 disabled:opacity-60"
+                        >
+                          ✨ Ask about this
                         </button>
                       </div>
                     );
@@ -638,25 +869,13 @@ export default function Home() {
               </div>
 
               {/* filters */}
-              <div className="mt-5 flex flex-wrap items-end gap-3">
-                {[
-                  { label: "Department", value: "All departments", icon: Users },
-                  { label: "Date range", value: "Last 30 days", icon: Calendar },
-                  { label: "Sources", value: "All sources", icon: Filter },
-                ].map(({ label, value, icon: Icon }) => (
-                  <div key={label}>
-                    <div className="mb-1 text-[11px] text-slate-500">{label}</div>
-                    <button className="flex w-48 items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-xs text-slate-200">
-                      <span className="flex items-center gap-2">
-                        <Icon size={13} className="text-slate-400" /> {value}
-                      </span>
-                      <ChevronDown size={13} className="text-slate-400" />
-                    </button>
+              <div className="mt-5">
+                {filterBar}
+                {filtersActive && (
+                  <div className="mt-2 text-[11px] text-indigo-300">
+                    🔎 Searching only: {[effDept, effSource].filter(Boolean).join(" • ")}
                   </div>
-                ))}
-                <button className="ml-auto flex items-center gap-1.5 text-xs text-slate-400 hover:text-slate-200">
-                  <RefreshCw size={12} /> Clear filters
-                </button>
+                )}
               </div>
 
               {/* error */}

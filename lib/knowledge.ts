@@ -12,6 +12,17 @@ export type Chunk = {
 
 export type Result = Chunk & { score: number };
 
+export type Filters = { department?: string; source?: string };
+
+export type DocMeta = {
+  title: string;
+  source: string;
+  department: string;
+  updated: string;
+  words: number;
+  preview: string;
+};
+
 const STOP = new Set(
   "a an the is are was were be been of to in on at for from with by and or but if then so as it its this that these those do does did how what where when who which can could should would our we you your i my me us they them their there here about into over under up down out not no yes".split(
     " "
@@ -130,9 +141,39 @@ function getChunks() {
   return cache;
 }
 
+/** one entry per built-in document (used by the Source Library + filters) */
+export function listDocs(): DocMeta[] {
+  const map = new Map<string, DocMeta>();
+  for (const c of getChunks()) {
+    const words = c.text.split(/\s+/).filter(Boolean).length;
+    const prev = map.get(c.title);
+    if (prev) {
+      prev.words += words;
+    } else {
+      map.set(c.title, {
+        title: c.title,
+        source: c.source,
+        department: c.department,
+        updated: c.updated,
+        words,
+        preview: c.text.replace(/\s+/g, " ").slice(0, 140) + "...",
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
 /** BM25 ranking over the built-in docs + any extra (uploaded) chunks */
-export function search(query: string, k = 5, extra: Chunk[] = []): Result[] {
-  const chunks = [...getChunks(), ...extra];
+export function search(
+  query: string,
+  k = 5,
+  extra: Chunk[] = [],
+  filters: Filters = {}
+): Result[] {
+  let chunks = [...getChunks(), ...extra];
+  if (filters.department) chunks = chunks.filter((c) => c.department === filters.department);
+  if (filters.source) chunks = chunks.filter((c) => c.source === filters.source);
+
   const qTokens = Array.from(new Set(tokenize(query)));
   if (!chunks.length || !qTokens.length) return [];
 
